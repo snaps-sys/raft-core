@@ -13,4 +13,5 @@ jobs:
   go:
     uses: Penguins-dev/.github/.github/workflows/go-test.yml@main
   pr:
+    if: github.event_name == 'pull_request'
     uses: Penguins-dev/.github/.github/workflows/pr-check.yml@main
