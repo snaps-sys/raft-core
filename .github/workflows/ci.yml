@@ -1,0 +1,16 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  go:
+    uses: Penguins-dev/.github/.github/workflows/go-test.yml@main
+  pr:
+    uses: Penguins-dev/.github/.github/workflows/pr-check.yml@main
