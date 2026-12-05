@@ -9,63 +9,63 @@ type Message interface {
 }
 
 type Envelope struct {
-	from    NodeId
-	to      NodeId
-	version uint16
-	msg     Message
+	From    NodeId
+	To      NodeId
+	Version uint16
+	Msg     Message
 }
 
 type RequestVote struct {
-	term       Term
+	Term       Term
 	candidate  NodeId
-	last_index Index
-	last_term  Term
-	from       NodeId
+	Last_index Index
+	Last_term  Term
+	From       NodeId
 }
 
 func (rv *RequestVote) isMessage() {}
 
 type VoteReply struct {
-	from    NodeId
-	term    Term
-	granted bool
+	From    NodeId
+	Term    Term
+	Granted bool
 }
 
 func (vr *VoteReply) isMessage() {}
 
 type AppendEntries struct {
-	term          Term
-	leader        NodeId
-	prev_index    Index
-	prev_term     Term
-	entries       EntryRef
-	leader_commit Index
+	Term          Term
+	Leader        NodeId
+	Prev_index    Index
+	Prev_term     Term
+	Entries       EntryRef
+	Leader_commit Index
 }
 type EntryRef struct {
-	index Index
-	term  Term
+	Index Index
+	Term  Term
 	// request is starting from 1, 0 is taken to be the nil value
-	request RequestId
-	command []byte
+	Request RequestId
+	Command []byte
 }
 
 func (ae *AppendEntries) isMessage() {}
 
 type AppendReply struct {
-	from        NodeId
-	term        Term
-	ok          bool
-	match_index Index
+	From        NodeId
+	Term        Term
+	Ok          bool
+	Match_index Index
 }
 
 func (ar *AppendReply) isMessage() {}
 
 type InstallSnapshot struct {
-	term       Term
-	leader     NodeId
-	last_index Index
-	last_term  Term
-	buffer     []byte
+	Term       Term
+	Leader     NodeId
+	Last_index Index
+	Last_term  Term
+	Buffer     []byte
 }
 
 func (is *InstallSnapshot) isMessage() {}
