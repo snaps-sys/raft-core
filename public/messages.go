@@ -38,15 +38,8 @@ type AppendEntries struct {
 	Leader        NodeId
 	Prev_index    Index
 	Prev_term     Term
-	Entries       EntryRef
+	Entries       StoredEntry
 	Leader_commit Index
-}
-type EntryRef struct {
-	Index Index
-	Term  Term
-	// request is starting from 1, 0 is taken to be the nil value
-	Request RequestId
-	Command []byte
 }
 
 func (ae *AppendEntries) isMessage() {}
