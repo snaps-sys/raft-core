@@ -72,6 +72,7 @@ func NewLogWithBase(base Index, baseTerm Term, maxEntries uint, maxCmd uint) *Lo
 	l.setBase(base, baseTerm)
 	return l
 }
+
 // TermAt returns the term stored at index.
 func (l *Log) TermAt(index Index) (Term, bool) {
 	if index == l.base {
@@ -91,6 +92,7 @@ func (l *Log) LastTerm() Term {
 	}
 	return l.baseTerm
 }
+
 // LastIndex returns the index of the last entry, or the base when empty.
 func (l *Log) LastIndex() Index {
 	b := uint64(l.base)
@@ -101,6 +103,7 @@ func (l *Log) LastIndex() Index {
 	}
 	return Index(b + length)
 }
+
 // Get returns the entry at index and false when index is not in the log.
 func (l *Log) Get(index Index) (StoredEntry, bool) {
 	if index <= l.base || index > l.LastIndex() {
@@ -175,6 +178,7 @@ func (l *Log) EntriesAfter(prev Index) []StoredEntry {
 	}
 	return l.entries[start:len(l.entries):len(l.entries)]
 }
+
 // Matches reports whether prevIndex and prevTerm match the log at that point.
 func (l *Log) Matches(prevIndex Index, prevTerm Term) bool {
 	if prevIndex == l.base {
@@ -193,3 +197,50 @@ func (l *Log) IsUpToDate(lastIndex Index, lastTerm Term) bool {
 }
 
 // peerSet holds the voters. Self is not a member.
+type PeerSet struct {
+	ids []NodeID
+}
+
+// validate the fixed voter set, self must not appear
+func NewPeerSet(selfId NodeID, ids []NodeID) (*PeerSet, error) {
+	p := &PeerSet{
+		ids: ids,
+	}
+
+	for _, id := range ids {
+		if id == selfId {
+			return &PeerSet{}, ErrIsSelfPeer
+		}
+		if isDublicate := slices.Contains(p.ids, id); isDublicate {
+			return &PeerSet{}, ErrDuplicatePeer
+		}
+		p.ids = append(p.ids, id)
+	}
+	return p, nil
+}
+
+// length of ids in peerSet
+func (p *PeerSet) Len() int {
+	return len(p.ids)
+}
+
+// check is ids is empty
+func (p *PeerSet) IsEmpty() bool {
+	return len(p.ids) == 0
+}
+
+// get the majority (cluster size / 2 + 1) of the peers
+func (p *PeerSet) Quorum() int {
+	return (len(p.ids)+1)/2 + 1
+}
+
+// return index of id in peers list
+func (p *PeerSet) IndexOf(id NodeID) (int, bool) {
+	idx := slices.Index(p.ids, id)
+	return idx, idx >= 0
+}
+
+// return a copy of peers ids list
+func (p *PeerSet) Slice() []NodeID {
+	return slices.Clone(p.ids)
+}
