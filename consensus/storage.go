@@ -11,6 +11,8 @@ var (
 	ErrLogFull = errors.New("the log reached maxEntries.")
 	// ErrCommandTooLong means the command exceeds maxCmd bytes.
 	ErrCommandTooLong = errors.New("the command exceeds maxCmd bytes.")
+	// ErrNilLog means the log is nil
+	ErrNilLog = errors.New("Nil Log")
 	// ErrTooManyPeers means the peer set is full.
 	ErrTooManyPeers = errors.New("the peer set is full.")
 	// ErrDuplicatePeer means the peer is already in the set.
@@ -33,6 +35,7 @@ var (
 	ErrCompactBeyondLog = errors.New("the compact index is past the last entry.")
 	// ErrCompactBeyondApply means the compact index is past the applied index.
 	ErrCompactBeyondApply = errors.New("the compact index is past the applied index.")
+	ErrVoteNotMember      = errors.New("vote not a member")
 )
 
 // StoredEntry is one log slot. Request is 0 when no client request is attached.
@@ -243,4 +246,123 @@ func (p *PeerSet) IndexOf(id NodeID) (int, bool) {
 // return a copy of peers ids list
 func (p *PeerSet) Slice() []NodeID {
 	return slices.Clone(p.ids)
+}
+
+// storage is the durable raft state plus the volitaile commit
+// and applied indices
+type Storage struct {
+	peers        *PeerSet
+	term         Term
+	votedFor     NodeID
+	hasVote      bool
+	log          *Log
+	commit       Index
+	applied      Index
+	version      uint8
+	peerVersions []uint8
+}
+
+func NewStorage(self NodeID, peers []NodeID, term Term, log *Log) (*Storage, error) {
+	if log == nil {
+		return nil, ErrNilLog
+	}
+	return RestoreStorage(self, peers, term, 0, false, log, log.base, log.base)
+}
+
+func RestoreStorage(self NodeID,
+	peers []NodeID,
+	term Term,
+	voteFor NodeID,
+	hasVote bool,
+	log *Log,
+	commit Index,
+	applied Index) (*Storage, error) {
+	return StorageWithVersion(self, peers, term, voteFor, hasVote, log, commit, applied, uint16(WireVersion))
+}
+
+func StorageWithVersion(
+	self NodeID,
+	peers []NodeID,
+	term Term,
+	voteFor NodeID,
+	hasVote bool,
+	log *Log,
+	commit Index,
+	applied Index,
+	version uint16) (*Storage, error) {
+	set, err := NewPeerSet(self, peers)
+	if err != nil {
+		return nil, err
+	}
+	if log == nil {
+		return nil, ErrNilLog
+	}
+	if commit < log.base {
+		return nil, ErrCommitBeforeBase
+	}
+	if commit > log.LastIndex() {
+		return nil, ErrCommitBeyondLog
+	}
+	if applied < log.base {
+		return nil, ErrAppliedBeforeBase
+	}
+	if applied > commit {
+		return nil, ErrAppliedBeyondCommit
+	}
+	if hasVote && voteFor != self {
+		if _, ok := set.IndexOf(voteFor); !ok {
+			return nil, ErrVoteNotMember
+		}
+	}
+	st := &Storage{
+		peers:        set,
+		term:         term,
+		votedFor:     voteFor,
+		hasVote:      hasVote,
+		log:          log,
+		commit:       commit,
+		applied:      applied,
+		version:      uint8(version),
+		peerVersions: make([]uint8, len(peers)),
+	}
+	for i := range st.peerVersions {
+		st.peerVersions[i] = uint8(version)
+	}
+	return st, nil
+}
+
+func (s *Storage) VersionFor(peer NodeID) uint8 {
+	var ver uint8
+	if i, ok := s.peers.IndexOf(peer); ok {
+		ver = min(s.version, s.peerVersions[i])
+	}
+	return ver
+}
+
+func (s *Storage) Term() Term {
+	return s.term
+}
+func (s *Storage) VotedFor() NodeID {
+	return s.votedFor
+}
+func (s *Storage) Log() *Log {
+	return s.log
+}
+func (s *Storage) Commit() Index {
+	return s.commit
+}
+func (s *Storage) Applied() Index {
+	return s.applied
+}
+func (s *Storage) Peers() *PeerSet {
+	return s.peers
+}
+func (s *Storage) SetPeerVersion(index Index, ver uint8) {
+	s.peerVersions[index] = ver
+}
+func (s *Storage) CompactTo(index Index, term Term) error {
+	if index > s.applied {
+		return ErrCompactBeyondApply
+	}
+	return s.log.CompactTo(index, term)
 }
