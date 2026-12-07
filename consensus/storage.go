@@ -1,0 +1,195 @@
+package consensus
+
+import (
+	"errors"
+	"math"
+	"slices"
+)
+
+var (
+	// ErrLogFull means the log reached maxEntries.
+	ErrLogFull = errors.New("the log reached maxEntries.")
+	// ErrCommandTooLong means the command exceeds maxCmd bytes.
+	ErrCommandTooLong = errors.New("the command exceeds maxCmd bytes.")
+	// ErrTooManyPeers means the peer set is full.
+	ErrTooManyPeers = errors.New("the peer set is full.")
+	// ErrDuplicatePeer means the peer is already in the set.
+	ErrDuplicatePeer = errors.New("the peer is already in the set.")
+	// ErrIsSelfPeer means the node tried to add itself as a peer.
+	ErrIsSelfPeer = errors.New("the node tried to add itself as a peer.")
+	// ErrCommitBeforeBase means the commit index is below the compacted base.
+	ErrCommitBeforeBase = errors.New("the commit index is below the compacted base.")
+	// ErrCommitBeyondLog means the commit index is past the last entry.
+	ErrCommitBeyondLog = errors.New("the commit index is past the last entry.")
+	// ErrAppliedBeforeBase means the applied index is below the compacted base.
+	ErrAppliedBeforeBase = errors.New("the applied index is below the compacted base.")
+	// ErrAppliedBeyondCommit means the applied index is past the commit index.
+	ErrAppliedBeyondCommit = errors.New("the applied index is past the commit index.")
+	// ErrTermMismatch means the term at an index does not match.
+	ErrTermMismatch = errors.New("the term at an index does not match.")
+	// ErrCompactBeforeBase means the compact index is below the base.
+	ErrCompactBeforeBase = errors.New("the compact index is below the base.")
+	// ErrCompactBeyondLog means the compact index is past the last entry.
+	ErrCompactBeyondLog = errors.New("the compact index is past the last entry.")
+	// ErrCompactBeyondApply means the compact index is past the applied index.
+	ErrCompactBeyondApply = errors.New("the compact index is past the applied index.")
+)
+
+// StoredEntry is one log slot. Request is 0 when no client request is attached.
+type StoredEntry struct {
+	index Index
+	term  Term
+	// request is starting from 1, 0 is taken to be the nil value
+	request RequestID
+	command []byte
+}
+
+// Log is an append-only Raft log with a compacted prefix. Index 0 means no
+// entry; the first real entry is 1 unless the log starts from a base.
+type Log struct {
+	entries []StoredEntry
+	// maxEntries is limit L, not cap(entries). cap is allocation: make only
+	// guarantees cap >= n, and lazy growth would decouple it from L.
+	maxEntries uint
+	maxCmd     uint // C => maxCmdBytes
+	base       Index
+	baseTerm   Term
+}
+
+// NewLog returns a log limited to maxEntries entries and maxCmd bytes per
+// command. A limit of 0 allows nothing.
+func NewLog(maxEntries uint, maxCmd uint) *Log {
+	return NewLogWithBase(0, 0, maxEntries, maxCmd)
+}
+
+// NewLogWithBase starts the log after a compacted prefix at base with baseTerm.
+func NewLogWithBase(base Index, baseTerm Term, maxEntries uint, maxCmd uint) *Log {
+	l := &Log{
+		entries:    make([]StoredEntry, 0, maxEntries),
+		maxEntries: maxEntries,
+		maxCmd:     maxCmd,
+	}
+	l.setBase(base, baseTerm)
+	return l
+}
+// TermAt returns the term stored at index.
+func (l *Log) TermAt(index Index) (Term, bool) {
+	if index == l.base {
+		return l.baseTerm, true
+	}
+	entry, ok := l.Get(index)
+	if !ok {
+		return 0, false
+	}
+	return entry.term, true
+}
+
+// LastTerm returns the term of the last entry, or the base term when empty.
+func (l *Log) LastTerm() Term {
+	if n := len(l.entries); n > 0 {
+		return l.entries[n-1].term
+	}
+	return l.baseTerm
+}
+// LastIndex returns the index of the last entry, or the base when empty.
+func (l *Log) LastIndex() Index {
+	b := uint64(l.base)
+	length := uint64(len(l.entries))
+
+	if b > math.MaxUint64-length {
+		return Index(math.MaxUint64)
+	}
+	return Index(b + length)
+}
+// Get returns the entry at index and false when index is not in the log.
+func (l *Log) Get(index Index) (StoredEntry, bool) {
+	if index <= l.base || index > l.LastIndex() {
+		return StoredEntry{}, false
+	}
+	return l.entries[index-l.base-1], true
+}
+
+// Append adds command and takes ownership of the slice. The caller must not
+// modify command after the call.
+func (l *Log) Append(term Term, request RequestID, command []byte) (Index, error) {
+	if uint(len(command)) > l.maxCmd {
+		return Index(0), ErrCommandTooLong
+	}
+	if uint(len(l.entries)) >= l.maxEntries {
+		return Index(0), ErrLogFull
+	}
+
+	se := StoredEntry{
+		index:   l.LastIndex() + 1,
+		term:    term,
+		request: request,
+		command: command,
+	}
+
+	l.entries = append(l.entries, se)
+	return se.index, nil
+}
+
+// setBase moves the compacted prefix. Only the constructor calls it, before
+// any entry exists.
+func (l *Log) setBase(index Index, term Term) {
+	l.base = index
+	l.baseTerm = term
+}
+
+// CompactTo drops entries through index and keeps term as the new base term.
+func (l *Log) CompactTo(index Index, term Term) error {
+	if index < l.base {
+		return ErrCompactBeforeBase
+	}
+	if index > l.LastIndex() {
+		return ErrCompactBeyondLog
+	}
+	if idx, ok := l.TermAt(index); !ok || idx != term {
+		return ErrTermMismatch
+	}
+	l.entries = slices.Delete(l.entries, 0, int(index)-int(l.base))
+	l.base = index
+	l.baseTerm = term
+	return nil
+}
+
+// TruncateFrom drops index and every entry after it. The base is never
+// truncated.
+func (l *Log) TruncateFrom(index Index) {
+	if index <= l.base || index > l.LastIndex() {
+		return
+	}
+	l.entries = slices.Delete(l.entries, int(index-l.base-1), len(l.entries))
+}
+
+// EntriesAfter returns the entries after prev as a slice that aliases the log.
+// Copy it if it must outlive the next mutation.
+func (l *Log) EntriesAfter(prev Index) []StoredEntry {
+	if prev < l.base {
+		return nil
+	}
+	start := prev - l.base
+	if int(start) >= len(l.entries) {
+		return nil
+	}
+	return l.entries[start:len(l.entries):len(l.entries)]
+}
+// Matches reports whether prevIndex and prevTerm match the log at that point.
+func (l *Log) Matches(prevIndex Index, prevTerm Term) bool {
+	if prevIndex == l.base {
+		return prevTerm == l.baseTerm
+	}
+	entry, ok := l.Get(prevIndex)
+	return ok && entry.term == prevTerm
+}
+
+// IsUpToDate reports whether a candidate with the given last entry is at
+// least as up to date as this log.
+func (l *Log) IsUpToDate(lastIndex Index, lastTerm Term) bool {
+	localTerm, localIndex := l.LastTerm(), l.LastIndex()
+
+	return lastTerm > localTerm || (lastTerm == localTerm && lastIndex >= localIndex)
+}
+
+// peerSet holds the voters. Self is not a member.
