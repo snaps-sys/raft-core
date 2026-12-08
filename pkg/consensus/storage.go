@@ -40,11 +40,11 @@ var (
 
 // StoredEntry is one log slot. Request is 0 when no client request is attached.
 type StoredEntry struct {
-	index Index
-	term  Term
-	// request is starting from 1, 0 is taken to be the nil value
-	request RequestID
-	command []byte
+	Index Index
+	Term  Term
+	// RequestID starts at 1. 0 means no client request.
+	RequestID RequestID
+	Command   []byte
 }
 
 // Log is an append-only Raft log with a compacted prefix. Index 0 means no
@@ -85,13 +85,13 @@ func (l *Log) TermAt(index Index) (Term, bool) {
 	if !ok {
 		return 0, false
 	}
-	return entry.term, true
+	return entry.Term, true
 }
 
 // LastTerm returns the term of the last entry, or the base term when empty.
 func (l *Log) LastTerm() Term {
 	if n := len(l.entries); n > 0 {
-		return l.entries[n-1].term
+		return l.entries[n-1].Term
 	}
 	return l.baseTerm
 }
@@ -126,14 +126,14 @@ func (l *Log) Append(term Term, request RequestID, command []byte) (Index, error
 	}
 
 	se := StoredEntry{
-		index:   l.LastIndex() + 1,
-		term:    term,
-		request: request,
-		command: command,
+		Index:     l.LastIndex() + 1,
+		Term:      term,
+		RequestID: request,
+		Command:   command,
 	}
 
 	l.entries = append(l.entries, se)
-	return se.index, nil
+	return se.Index, nil
 }
 
 // setBase moves the compacted prefix. Only the constructor calls it, before
@@ -188,7 +188,7 @@ func (l *Log) Matches(prevIndex Index, prevTerm Term) bool {
 		return prevTerm == l.baseTerm
 	}
 	entry, ok := l.Get(prevIndex)
-	return ok && entry.term == prevTerm
+	return ok && entry.Term == prevTerm
 }
 
 // IsUpToDate reports whether a candidate with the given last entry is at

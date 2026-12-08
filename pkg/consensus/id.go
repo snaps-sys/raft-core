@@ -15,6 +15,9 @@ type Index uint64
 // RequestID identifies a client request. 0 means no request.
 type RequestID uint64
 
+// Tick is logical time. No wall clock enters the core.
+type Tick uint64
+
 // Next returns the next term and false at the cap, so an election cannot
 // reuse a term.
 func (t Term) Next() (Term, bool) {
