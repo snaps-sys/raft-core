@@ -1,6 +1,7 @@
 package simnet
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/snaps-sys/raft-core/pkg/consensus"
@@ -114,8 +115,8 @@ func TestSymmetricPartition(t *testing.T) {
 	n.Connect(1, 2, 3)
 	n.Partition([]consensus.NodeID{1}, []consensus.NodeID{2})
 
-	for _, p := range []struct{ from, to consensus.NodeID }{{1, 2}, {2, 1}, {1, 3}, {3, 1}} {
-		if err := n.Send(p.to, vote(p.from, p.to, 1)); err != nil {
+	for _, p := range []struct{ from, to consensus.NodeID }{{1, 2}, {2, 1}, {1, 3}, {3, 1}} { // 4 difrent messages .
+		if err := n.Send(p.to, vote(p.from, p.to, 1)); err != nil { // dropped packets isn't errors .
 			t.Fatal(err)
 		}
 	}
@@ -151,5 +152,165 @@ func TestAsymmetricPartition(t *testing.T) {
 	got := n.Advance(1)
 	if len(got) != 1 || got[0].Envelope.From != 2 || got[0].Envelope.To != 1 {
 		t.Fatalf("asymmetric delivery: %+v", got)
+	}
+}
+
+func TestPerLinkOverride(t *testing.T) {
+	n, _ := New(testConfig(5, 1, 1, 0))
+	n.Connect(1, 2, 3)
+	if err := n.SetLink(1, 2, Link{DropRate: 1}); err != nil {
+		t.Fatal(err)
+	}
+	_ = n.Send(2, vote(1, 2, 1)) // link drop
+	_ = n.Send(3, vote(1, 3, 1)) // global default
+	got := n.Advance(1)
+	if len(got) != 1 || got[0].Envelope.To != 3 {
+		t.Fatalf("link override: %+v", got)
+	}
+	n.ClearLink(1, 2)
+	_ = n.Send(2, vote(1, 2, 1))
+	if len(n.Advance(2)) != 1 { // it returns the len of deliverd messages in this current tick .
+		t.Fatal("clear link did not restore defaults")
+	}
+}
+
+func TestOfflinePeerDropsPackets(t *testing.T) {
+	n, _ := New(testConfig(6, 1, 1, 0))
+	n.Connect(1, 2)
+	if err := n.SetOnline(2, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = n.Send(2, vote(1, 2, 1))
+	if s := n.Stats(); s.DroppedOffline != 1 || s.Pending != 0 {
+		t.Fatalf("offline stats: %+v", s)
+	}
+	if err := n.SetOnline(2, true); err != nil {
+		t.Fatal(err)
+	}
+	_ = n.Send(2, vote(1, 2, 1))
+	if len(n.Advance(1)) != 1 {
+		t.Fatal("restarted peer did not receive")
+	}
+}
+
+func TestDeterministicSchedule(t *testing.T) {
+	trace := func(seed int64) string {
+		n, _ := New(testConfig(seed, 1, 6, 0.3))
+		n.Connect(1, 2, 3)
+		for i := 0; i < 30; i++ {
+			from, to := consensus.NodeID(i%3+1), consensus.NodeID((i+1)%3+1)
+			_ = n.Send(to, vote(from, to, consensus.Term(i+1)))
+		}
+		var out []string // the string which will have the stats of the trace ,
+		for tick := consensus.Tick(1); tick <= 10; tick++ {
+			for _, d := range n.Advance(tick) {
+				out = append(out, fmt.Sprintf("%d:%d->%d@%d", tick,
+					d.Envelope.From, d.Envelope.To, d.At))
+			}
+		}
+		return fmt.Sprint(out)
+	}
+	if a, b := trace(99), trace(99); a != b {
+		t.Fatalf("same seed produced different schedules:\n%s\n%s", a, b)
+	}
+	if a, b := trace(99), trace(100); a == b { // diffrent output in when changing seed .
+		t.Fatal("different seeds produced the same schedule")
+	}
+}
+
+func TestBroadcastSortsRecipientsAndKeepsCallerSlice(t *testing.T) {
+	n, _ := New(testConfig(8, 1, 1, 0))
+	n.Connect(1, 2, 3, 4)
+	to := []consensus.NodeID{4, 2, 3}
+	if err := n.Broadcast(to, vote(1, 0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(to) != "[4 2 3]" {
+		t.Fatalf("Broadcast mutated caller slice: %v", to)
+	}
+	got := n.Advance(1)
+	if len(got) != 3 {
+		t.Fatalf("delivered %d, want 3", len(got))
+	}
+	for i, want := range []consensus.NodeID{2, 3, 4} {  // sorted order 
+		if got[i].Envelope.To != want {
+			t.Fatalf("delivery %d to %d, want %d", i, got[i].Envelope.To, want)
+		}
+	}
+}
+
+func TestEnvelopeIsCopied(t *testing.T) {
+	n, _ := New(testConfig(9, 1, 1, 0))
+	n.Connect(1, 2)
+
+	cmd := []byte("original")
+	entries := []consensus.StoredEntry{{Index: 7, Term: 2, Command: cmd}}
+	ae := &consensus.AppendEntries{Entries: entries}
+	if err := n.Send(2, &consensus.Envelope{
+		From: 1, To: 2, Version: uint16(consensus.WireVersion), Msg: ae,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	snap := []byte("snapshot")
+	if err := n.Send(2, &consensus.Envelope{
+		From: 1, To: 2, Version: uint16(consensus.WireVersion),
+		Msg: &consensus.InstallSnapshot{Buffer: snap},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate the sender's memory after queueing, as a Raft node would when it
+	// appends more entries or reuses a buffer.
+	cmd[0] = 'X'
+	entries[0].Index = 99
+	snap[0] = 'Y'
+
+	got := n.Advance(1)
+	if len(got) != 2 {
+		t.Fatalf("delivered %d, want 2", len(got))
+	}
+	appended := got[0].Envelope.Msg.(*consensus.AppendEntries)
+	if appended.Entries[0].Index != 7 || string(appended.Entries[0].Command) != "original" {
+		t.Fatalf("in-flight entries aliased the log: %+v", appended.Entries[0])
+	}
+	installed := got[1].Envelope.Msg.(*consensus.InstallSnapshot)
+	if string(installed.Buffer) != "snapshot" {
+		t.Fatalf("in-flight snapshot aliased the buffer: %q", installed.Buffer)
+	}
+}
+
+func TestVerify(t *testing.T) {
+	n, _ := New(testConfig(10, 0, 0, 0))
+	good := vote(1, 2, 1)
+	if !n.Verify(good) {
+		t.Fatal("valid envelope rejected")
+	}
+	badVersion := *good
+	badVersion.Version++
+	if n.Verify(&badVersion) {
+		t.Fatal("wrong version accepted")
+	}
+	empty := *good
+	empty.Msg = nil
+	if n.Verify(&empty) {
+		t.Fatal("envelope without message accepted")
+	}
+	if n.Verify(nil) {
+		t.Fatal("nil envelope accepted")
+	}
+}
+
+func TestSendRejectsBadEnvelopes(t *testing.T) {
+	n, _ := New(testConfig(11, 0, 0, 0))
+	n.Connect(1, 2)
+	if err := n.Send(2, nil); err != ErrNilEnvelope {
+		t.Fatalf("nil: %v", err)
+	}
+	if err := n.Send(2, &consensus.Envelope{From: 1, To: 2}); err != ErrUnknownMessage {
+		t.Fatalf("no message: %v", err)
+	}
+	if err := n.Send(3, vote(1, 3, 1)); err != ErrUnknownPeer {
+		t.Fatalf("unconnected peer: %v", err)
 	}
 }
