@@ -232,7 +232,7 @@ func TestBroadcastSortsRecipientsAndKeepsCallerSlice(t *testing.T) {
 	if len(got) != 3 {
 		t.Fatalf("delivered %d, want 3", len(got))
 	}
-	for i, want := range []consensus.NodeID{2, 3, 4} {  // sorted order 
+	for i, want := range []consensus.NodeID{2, 3, 4} { // sorted order
 		if got[i].Envelope.To != want {
 			t.Fatalf("delivery %d to %d, want %d", i, got[i].Envelope.To, want)
 		}
@@ -247,14 +247,14 @@ func TestEnvelopeIsCopied(t *testing.T) {
 	entries := []consensus.StoredEntry{{Index: 7, Term: 2, Command: cmd}}
 	ae := &consensus.AppendEntries{Entries: entries}
 	if err := n.Send(2, &consensus.Envelope{
-		From: 1, To: 2, Version: uint16(consensus.WireVersion), Msg: ae,
+		From: 1, To: 2, Version: consensus.WireVersion, Msg: ae,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
 	snap := []byte("snapshot")
 	if err := n.Send(2, &consensus.Envelope{
-		From: 1, To: 2, Version: uint16(consensus.WireVersion),
+		From: 1, To: 2, Version: consensus.WireVersion,
 		Msg: &consensus.InstallSnapshot{Buffer: snap},
 	}); err != nil {
 		t.Fatal(err)

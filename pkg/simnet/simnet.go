@@ -117,7 +117,7 @@ type packet struct {
 type Network struct {
 	mu sync.Mutex
 
-	rng *rand.Rand
+	rng    *rand.Rand
 	defult Config
 
 	links  map[linkKey]Link
@@ -141,14 +141,14 @@ func New(cfg Config) (*Network, error) {
 	}
 	return &Network{
 		rng:    rand.New(rand.NewSource(cfg.Seed)),
-		defult:    cfg,
+		defult: cfg,
 		links:  make(map[linkKey]Link),
 		nodes:  make(map[consensus.NodeID]struct{}),
 		online: make(map[consensus.NodeID]bool),
 	}, nil
 }
 
-// Connect registers peers. 
+// Connect registers peers.
 func (n *Network) Connect(ids ...consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -162,6 +162,7 @@ func (n *Network) Connect(ids ...consensus.NodeID) {
 	}
 	slices.Sort(n.order)
 }
+
 // setters .
 
 // SetOnline models a crash (false) and a restart (true). Packets sent to an
@@ -198,8 +199,8 @@ func (n *Network) SetLatency(min, max uint64) error {
 	return nil
 }
 
-// SetLink set one direction link between two node, if there is directed connection 
-// bettwen them get overrided 
+// SetLink set one direction link between two node, if there is directed connection
+// bettwen them get overrided
 func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 	if err := link.Validate(); err != nil {
 		return err
@@ -210,7 +211,7 @@ func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 	return nil
 }
 
-// ClearLink removes a direction link between two nodes 
+// ClearLink removes a direction link between two nodes
 func (n *Network) ClearLink(from, to consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -267,7 +268,8 @@ func (n *Network) PartitionOneWay(a, b []consensus.NodeID) {
 		}
 	}
 }
-// see if the link hade made otherwise made it with defult settings. 
+
+// see if the link hade made otherwise made it with defult settings.
 func (n *Network) effective(k linkKey) Link {
 	if link, ok := n.links[k]; ok {
 		return link
@@ -290,7 +292,7 @@ func (n *Network) Send(to consensus.NodeID, env *consensus.Envelope) error {
 	return n.sendLocked(to, env)
 }
 
-// Broadcast sends to every listed peer. 
+// Broadcast sends to every listed peer.
 // caller's slice order, and the caller's don't mutate.
 func (n *Network) Broadcast(to []consensus.NodeID, env *consensus.Envelope) error {
 	if env == nil {
@@ -341,7 +343,7 @@ func (n *Network) sendLocked(to consensus.NodeID, env *consensus.Envelope) error
 	span := link.MaxLatency - link.MinLatency + 1
 	delay := consensus.Tick(link.MinLatency + n.rng.Uint64()%span) // so the duration will be from minLatency to maxLatency
 	deliverAt := n.now + delay
-	if delay > consensus.Tick(math.MaxUint64)-n.now { // just save from overflow 
+	if delay > consensus.Tick(math.MaxUint64)-n.now { // just save from overflow
 		deliverAt = consensus.Tick(math.MaxUint64)
 	}
 
