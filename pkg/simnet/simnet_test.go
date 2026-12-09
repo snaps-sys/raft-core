@@ -15,7 +15,7 @@ func vote(from, to consensus.NodeID, term consensus.Term) *consensus.Envelope {
 	return &consensus.Envelope{
 		From:    from,
 		To:      to,
-		Version: uint16(consensus.WireVersion),
+		Version: consensus.WireVersion,
 		Msg:     &consensus.RequestVote{Term: term, From: from},
 	}
 }
