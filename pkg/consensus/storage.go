@@ -204,17 +204,17 @@ type PeerSet struct {
 	ids []NodeID
 }
 
-// validate the fixed voter set, self must not appear
+// validate the fixed voter set, Self must not appear
 func NewPeerSet(selfId NodeID, ids []NodeID) (*PeerSet, error) {
 	p := &PeerSet{
-		ids: ids,
+		ids: make([]NodeID, 0, len(ids)),
 	}
 
 	for _, id := range ids {
 		if id == selfId {
 			return &PeerSet{}, ErrIsSelfPeer
 		}
-		if isDublicate := slices.Contains(p.ids, id); isDublicate {
+		if slices.Contains(p.ids, id) {
 			return &PeerSet{}, ErrDuplicatePeer
 		}
 		p.ids = append(p.ids, id)
