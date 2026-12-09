@@ -35,7 +35,10 @@ var (
 	ErrCompactBeyondLog = errors.New("the compact index is past the last entry.")
 	// ErrCompactBeyondApply means the compact index is past the applied index.
 	ErrCompactBeyondApply = errors.New("the compact index is past the applied index.")
-	ErrVoteNotMember      = errors.New("vote not a member")
+	// ErrVoteNotMember means the vote is not from a member.
+	ErrVoteNotMember = errors.New("vote not a member")
+	// ErrVoteMismatch means the voteFor is set without hasVote.
+	ErrVoteMismatch = errors.New("the voteFor is set without hasVote")
 )
 
 // StoredEntry is one log slot. Request is 0 when no client request is attached.
@@ -318,6 +321,10 @@ func StorageWithVersion(
 			return nil, ErrVoteNotMember
 		}
 	}
+	if !hasVote && voteFor != 0 {
+		return nil, ErrVoteMismatch
+	}
+
 	st := &Storage{
 		peers:        set,
 		term:         term,
