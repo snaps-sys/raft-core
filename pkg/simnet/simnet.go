@@ -9,7 +9,11 @@ package simnet
 import (
 	"errors"
 	"math"
-	
+	"math/rand"
+	"slices"
+	"sort"
+	"sync"
+
 	"github.com/snaps-sys/raft-core/pkg/consensus"
 )
 
@@ -102,4 +106,345 @@ type packet struct {
 	seq       uint64
 	env       *consensus.Envelope
 	deliverAt consensus.Tick
+}
+
+// Network is the virtual network. It implements consensus.Transport, so a
+// node cannot tell it apart from a real socket.
+//
+// The harness drives it from one Thread, but a future consensus core may
+// call Transport from timer goroutines. The mutex keeps those shared fields
+// race-free in that case. Determinism still requires that sends happen in a
+type Network struct {
+	mu sync.Mutex
+
+	rng *rand.Rand
+	defult Config
+
+	links  map[linkKey]Link
+	nodes  map[consensus.NodeID]struct{} // just for save memory struct 0 byte > bool 1 byte
+	order  []consensus.NodeID
+	online map[consensus.NodeID]bool
+
+	now     consensus.Tick
+	seq     uint64
+	packets []packet
+	stats   Stats
+}
+
+var _ consensus.Transport = (*Network)(nil) // just comile time assertion .
+
+// New builds a network from cfg. Randomness is a var in the network, so two
+// instances with the same seed produce the same delivery schedule.
+func New(cfg Config) (*Network, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &Network{
+		rng:    rand.New(rand.NewSource(cfg.Seed)),
+		defult:    cfg,
+		links:  make(map[linkKey]Link),
+		nodes:  make(map[consensus.NodeID]struct{}),
+		online: make(map[consensus.NodeID]bool),
+	}, nil
+}
+
+// Connect registers peers. 
+func (n *Network) Connect(ids ...consensus.NodeID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, id := range ids {
+		if _, ok := n.nodes[id]; ok {
+			continue
+		}
+		n.nodes[id] = struct{}{}
+		n.online[id] = true
+		n.order = append(n.order, id)
+	}
+	slices.Sort(n.order)
+}
+// setters .
+
+// SetOnline models a crash (false) and a restart (true). Packets sent to an
+// offline peer are dropped, as they would be on a dead socket.
+func (n *Network) SetOnline(id consensus.NodeID, online bool) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, ok := n.nodes[id]; !ok {
+		return ErrUnknownPeer
+	}
+	n.online[id] = online
+	return nil
+}
+
+// SetDropRate changes the defult drop rate.
+func (n *Network) SetDropRate(rate float64) error {
+	if err := validRate(rate); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.defult.DropRate = rate
+	return nil
+}
+
+// SetLatency changes the default latency bounds.
+func (n *Network) SetLatency(min, max uint64) error {
+	if max < min {
+		return ErrInvalidLatency
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.defult.MinLatency, n.defult.MaxLatency = min, max
+	return nil
+}
+
+// SetLink set one direction link between two node, if there is directed connection 
+// bettwen them get overrided 
+func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
+	if err := link.Validate(); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.links[linkKey{from, to}] = link
+	return nil
+}
+
+// ClearLink removes a direction link between two nodes 
+func (n *Network) ClearLink(from, to consensus.NodeID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.links, linkKey{from, to}) // delete the value from the map.
+}
+
+// Block cuts one direction, keeping the link's other settings.
+func (n *Network) Block(from, to consensus.NodeID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	k := linkKey{from, to}
+	link := n.effective(k)
+	link.Blocked = true
+	n.links[k] = link
+}
+
+// Unblock restores one direction.
+func (n *Network) Unblock(from, to consensus.NodeID) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	k := linkKey{from, to}
+	link := n.effective(k)
+	link.Blocked = false
+	n.links[k] = link
+}
+
+// Partition cuts traffic between two groups in both directions (a symmetric
+// partition). Groups may overlap; only cross-group pairs are affected.
+func (n *Network) Partition(a, b []consensus.NodeID) {
+	for _, from := range a {
+		for _, to := range b {
+			n.Block(from, to)
+			n.Block(to, from)
+		}
+	}
+}
+
+// Heal undoes Partition for the two groups.
+func (n *Network) Heal(a, b []consensus.NodeID) {
+	for _, from := range a {
+		for _, to := range b {
+			n.Unblock(from, to)
+			n.Unblock(to, from)
+		}
+	}
+}
+
+// PartitionOneWay cuts traffic only from a to b (an asymmetric partition).
+// Traffic from b to a is still available .
+func (n *Network) PartitionOneWay(a, b []consensus.NodeID) {
+	for _, from := range a {
+		for _, to := range b {
+			n.Block(from, to)
+		}
+	}
+}
+// see if the link hade made otherwise made it with defult settings. 
+func (n *Network) effective(k linkKey) Link {
+	if link, ok := n.links[k]; ok {
+		return link
+	}
+	return Link{
+		DropRate:   n.defult.DropRate,
+		MinLatency: n.defult.MinLatency,
+		MaxLatency: n.defult.MaxLatency,
+	}
+}
+
+// Send queues one envelope. Dropped packets are not errors: a real socket
+// would report success for a packet that later vanished in transit.
+func (n *Network) Send(to consensus.NodeID, env *consensus.Envelope) error {
+	if env == nil {
+		return ErrNilEnvelope
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.sendLocked(to, env)
+}
+
+// Broadcast sends to every listed peer. 
+// caller's slice order, and the caller's don't mutate.
+func (n *Network) Broadcast(to []consensus.NodeID, env *consensus.Envelope) error {
+	if env == nil {
+		return ErrNilEnvelope
+	}
+	ids := slices.Clone(to)
+	slices.Sort(ids)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, id := range ids {
+		cp := *env
+		cp.To = id
+		if err := n.sendLocked(id, &cp); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (n *Network) sendLocked(to consensus.NodeID, env *consensus.Envelope) error {
+	if env.Msg == nil || !isKnownMessage(env.Msg) {
+		return ErrUnknownMessage
+	}
+	if _, ok := n.nodes[to]; !ok {
+		return ErrUnknownPeer
+	}
+
+	k := linkKey{env.From, to}
+	link := n.effective(k)
+	n.stats.Sent++
+
+	if link.Blocked {
+		n.stats.Dropped++
+		n.stats.DroppedByPartition++
+		return nil
+	}
+	if !n.online[to] {
+		n.stats.Dropped++
+		n.stats.DroppedOffline++
+		return nil
+	}
+	if link.DropRate > 0 && n.rng.Float64() < link.DropRate {
+		n.stats.Dropped++
+		n.stats.DroppedByRate++
+		return nil
+	}
+
+	span := link.MaxLatency - link.MinLatency + 1
+	delay := consensus.Tick(link.MinLatency + n.rng.Uint64()%span) // so the duration will be from minLatency to maxLatency
+	deliverAt := n.now + delay
+	if delay > consensus.Tick(math.MaxUint64)-n.now { // just save from overflow 
+		deliverAt = consensus.Tick(math.MaxUint64)
+	}
+
+	n.seq++
+	n.packets = append(n.packets, packet{
+		seq:       n.seq,
+		env:       cloneEnvelope(env),
+		deliverAt: deliverAt,
+	})
+	return nil
+}
+
+// Advance releases every packet due at or before now. Deliveries are sorted
+// by (deliverAt, send sequence), which makes replay exact. Advance will called
+// by the harness once per tick .
+func (n *Network) Advance(now consensus.Tick) []Delivery {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+
+	if now < n.now {
+		now = n.now // logical time never moves backwards
+	}
+	n.now = now
+
+	var due, pending []packet
+	for _, p := range n.packets {
+		if p.deliverAt <= now {
+			due = append(due, p)
+		} else {
+			pending = append(pending, p)
+		}
+	}
+	n.packets = pending
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].deliverAt != due[j].deliverAt {
+			return due[i].deliverAt < due[j].deliverAt
+		}
+		return due[i].seq < due[j].seq
+	})
+
+	out := make([]Delivery, len(due))
+	for i, p := range due {
+		out[i] = Delivery{Envelope: p.env, At: p.deliverAt}
+		n.stats.Delivered++
+	}
+	return out
+}
+
+// Verify reports whether an envelope is well-formed for this wire version.
+func (n *Network) Verify(env *consensus.Envelope) bool {
+	if env == nil || env.Msg == nil {
+		return false
+	}
+	if env.Version != consensus.WireVersion {
+		return false
+	}
+	return isKnownMessage(env.Msg)
+}
+
+// Stats returns a snapshot of the network counters.
+func (n *Network) Stats() Stats {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	out := n.stats
+	out.Pending = len(n.packets)
+	return out
+}
+
+// Pending returns the len of envelopes still don't received .
+func (n *Network) Pending() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.packets)
+}
+
+func isKnownMessage(msg consensus.Message) bool {
+	switch msg.(type) {
+	case *consensus.RequestVote, *consensus.VoteReply,
+		*consensus.AppendEntries, *consensus.AppendReply,
+		*consensus.InstallSnapshot:
+		return true
+	default:
+		return false
+	}
+}
+
+// cloneEnvelope clone the envelope and of every mutable field in its message.
+// so the sender if edit massage or somthing don't mutate thr inflight message.
+func cloneEnvelope(env *consensus.Envelope) *consensus.Envelope {
+	cp := *env
+	switch m := env.Msg.(type) {
+	case *consensus.AppendEntries:
+		inner := *m
+		inner.Entries = make([]consensus.StoredEntry, len(m.Entries))
+		for i, e := range m.Entries {
+			inner.Entries[i] = e
+			inner.Entries[i].Command = slices.Clone(e.Command)
+		}
+		cp.Msg = &inner
+	case *consensus.InstallSnapshot:
+		inner := *m
+		inner.Buffer = slices.Clone(m.Buffer)
+		cp.Msg = &inner
+	}
+	return &cp
 }
