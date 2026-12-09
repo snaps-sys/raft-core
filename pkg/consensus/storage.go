@@ -143,8 +143,12 @@ func (l *Log) setBase(index Index, term Term) {
 	l.baseTerm = term
 }
 
+// st.Log().CompactTo(IndexBeyondApplied,term) //succeeds and guard bypass
+
 // CompactTo drops entries through index and keeps term as the new base term.
-func (l *Log) CompactTo(index Index, term Term) error {
+// Unexported like toy pub(crate): Storage.CompactTo is the only entry point,
+// so the applied guard cannot be bypassed
+func (l *Log) compactTo(index Index, term Term) error {
 	if index < l.base {
 		return ErrCompactBeforeBase
 	}
@@ -345,9 +349,6 @@ func (s *Storage) Term() Term {
 func (s *Storage) VotedFor() NodeID {
 	return s.votedFor
 }
-func (s *Storage) Log() *Log {
-	return s.log
-}
 func (s *Storage) Commit() Index {
 	return s.commit
 }
@@ -364,5 +365,5 @@ func (s *Storage) CompactTo(index Index, term Term) error {
 	if index > s.applied {
 		return ErrCompactBeyondApply
 	}
-	return s.log.CompactTo(index, term)
+	return s.log.compactTo(index, term)
 }
