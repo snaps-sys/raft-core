@@ -1,7 +1,7 @@
 package consensus
 
 // WireVersion is the peer message version.
-const WireVersion uint8 = 1
+const WireVersion uint16 = 1
 
 // Message is the sealed set of peer messages: RequestVote, VoteReply,
 // AppendEntries, AppendReply, and InstallSnapshot.
@@ -15,6 +15,30 @@ type Envelope struct {
 	To      NodeID
 	Version uint16
 	Msg     Message
+}
+
+// Outgoing is a Message before addressing, like toy Outgoing. The driver
+// stamps To per peer, so queued messages never share a mutated Envelope.
+type Outgoing struct {
+	From    NodeID
+	Version uint16
+	Msg     Message
+}
+
+// NewOutgoing wraps msg at the current wire version.
+func NewOutgoing(from NodeID, msg Message) Outgoing {
+	return Outgoing{From: from, Version: WireVersion, Msg: msg}
+}
+
+// WithVersion returns a copy stamped with version.
+func (o Outgoing) WithVersion(version uint16) Outgoing {
+	o.Version = version
+	return o
+}
+
+// Envelope addresses the outgoing message to one peer.
+func (o Outgoing) Envelope(to NodeID) *Envelope {
+	return &Envelope{From: o.From, To: to, Version: o.Version, Msg: o.Msg}
 }
 
 // RequestVote asks for a vote in a term.

@@ -1,6 +1,8 @@
 package consensus
 
 // Transport moves peer messages. The driver owns the socket.
+// Broadcast implementations must stamp To per peer, for example with
+// Outgoing.Envelope(to), never mutate the shared Envelope.
 type Transport interface {
 	Send(to NodeID, env *Envelope) error
 	Broadcast(to []NodeID, env *Envelope) error
