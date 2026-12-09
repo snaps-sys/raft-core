@@ -108,3 +108,48 @@ func TestDropRate(t *testing.T) {
 		t.Fatalf("unseeded difference: %d vs %d", a, b)
 	}
 }
+
+func TestSymmetricPartition(t *testing.T) {
+	n, _ := New(testConfig(3, 1, 1, 0))
+	n.Connect(1, 2, 3)
+	n.Partition([]consensus.NodeID{1}, []consensus.NodeID{2})
+
+	for _, p := range []struct{ from, to consensus.NodeID }{{1, 2}, {2, 1}, {1, 3}, {3, 1}} {
+		if err := n.Send(p.to, vote(p.from, p.to, 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivered := n.Advance(1)
+	if len(delivered) != 2 {
+		t.Fatalf("delivered %d, want 2 (only via node 3)", len(delivered))
+	}
+	for _, d := range delivered {
+		if (d.Envelope.From == 1 && d.Envelope.To == 2) ||
+			(d.Envelope.From == 2 && d.Envelope.To == 1) {
+			t.Fatalf("partitioned packet was delivered: %+v", d.Envelope)
+		}
+	}
+	if s := n.Stats(); s.DroppedByPartition != 2 {
+		t.Fatalf("partition drops = %d, want 2", s.DroppedByPartition)
+	}
+
+	n.Heal([]consensus.NodeID{1}, []consensus.NodeID{2})
+	_ = n.Send(2, vote(1, 2, 1))
+	_ = n.Send(1, vote(2, 1, 1))
+	if got := len(n.Advance(2)); got != 2 {
+		t.Fatalf("after heal delivered %d, want 2", got)
+	}
+}
+
+func TestAsymmetricPartition(t *testing.T) {
+	n, _ := New(testConfig(4, 1, 1, 0))
+	n.Connect(1, 2)
+	n.PartitionOneWay([]consensus.NodeID{1}, []consensus.NodeID{2})
+
+	_ = n.Send(2, vote(1, 2, 1)) // cut
+	_ = n.Send(1, vote(2, 1, 1)) // still open
+	got := n.Advance(1)
+	if len(got) != 1 || got[0].Envelope.From != 2 || got[0].Envelope.To != 1 {
+		t.Fatalf("asymmetric delivery: %+v", got)
+	}
+}
