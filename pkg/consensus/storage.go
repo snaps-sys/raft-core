@@ -265,8 +265,8 @@ type Storage struct {
 	log          *Log
 	commit       Index
 	applied      Index
-	version      uint8
-	peerVersions []uint8
+	version      uint16
+	peerVersions []uint16
 }
 
 func NewStorage(self NodeID, peers []NodeID, term Term, log *Log) (*Storage, error) {
@@ -284,7 +284,7 @@ func RestoreStorage(self NodeID,
 	log *Log,
 	commit Index,
 	applied Index) (*Storage, error) {
-	return StorageWithVersion(self, peers, term, voteFor, hasVote, log, commit, applied, uint16(WireVersion))
+	return StorageWithVersion(self, peers, term, voteFor, hasVote, log, commit, applied, WireVersion)
 }
 
 func StorageWithVersion(
@@ -333,21 +333,22 @@ func StorageWithVersion(
 		log:          log,
 		commit:       commit,
 		applied:      applied,
-		version:      uint8(version),
-		peerVersions: make([]uint8, len(peers)),
+		version:      version,
+		peerVersions: make([]uint16, len(peers)),
 	}
 	for i := range st.peerVersions {
-		st.peerVersions[i] = uint8(version)
+		st.peerVersions[i] = version
 	}
 	return st, nil
 }
 
-func (s *Storage) VersionFor(peer NodeID) uint8 {
-	var ver uint8
+// VersionFor returns min(local, peer). Self and unknown peers return the
+// local version, matching toy Storage::version_for.
+func (s *Storage) VersionFor(peer NodeID) uint16 {
 	if i, ok := s.peers.IndexOf(peer); ok {
-		ver = min(s.version, s.peerVersions[i])
+		return min(s.version, s.peerVersions[i])
 	}
-	return ver
+	return s.version
 }
 
 func (s *Storage) Term() Term {
@@ -365,8 +366,13 @@ func (s *Storage) Applied() Index {
 func (s *Storage) Peers() *PeerSet {
 	return s.peers
 }
-func (s *Storage) SetPeerVersion(index Index, ver uint8) {
-	s.peerVersions[index] = ver
+
+// SetPeerVersion records ver clamped to the local version, like toy
+// record_peer_version. Unknown peers are ignored.
+func (s *Storage) SetPeerVersion(peer NodeID, ver uint16) {
+	if i, ok := s.peers.IndexOf(peer); ok {
+		s.peerVersions[i] = min(ver, s.version)
+	}
 }
 func (s *Storage) CompactTo(index Index, term Term) error {
 	if index > s.applied {

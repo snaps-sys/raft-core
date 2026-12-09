@@ -1,7 +1,7 @@
 package consensus
 
 // WireVersion is the peer message version.
-const WireVersion uint8 = 1
+const WireVersion uint16 = 1
 
 // Message is the sealed set of peer messages: RequestVote, VoteReply,
 // AppendEntries, AppendReply, and InstallSnapshot.
