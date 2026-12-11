@@ -120,10 +120,11 @@ type Network struct {
 	rng    *rand.Rand
 	defult Config
 
-	links  map[linkKey]Link
-	nodes  map[consensus.NodeID]struct{} // just for save memory struct 0 byte > bool 1 byte
-	order  []consensus.NodeID
-	online map[consensus.NodeID]bool
+	links   map[linkKey]Link
+	blocked map[linkKey]bool
+	nodes   map[consensus.NodeID]struct{} // just for save memory struct 0 byte > bool 1 byte
+	order   []consensus.NodeID
+	online  map[consensus.NodeID]bool
 
 	now     consensus.Tick
 	seq     uint64
@@ -140,11 +141,12 @@ func New(cfg Config) (*Network, error) {
 		return nil, err
 	}
 	return &Network{
-		rng:    rand.New(rand.NewSource(cfg.Seed)),
-		defult: cfg,
-		links:  make(map[linkKey]Link),
-		nodes:  make(map[consensus.NodeID]struct{}),
-		online: make(map[consensus.NodeID]bool),
+		rng:     rand.New(rand.NewSource(cfg.Seed)),
+		defult:  cfg,
+		links:   make(map[linkKey]Link),
+		blocked: make(map[linkKey]bool),
+		nodes:   make(map[consensus.NodeID]struct{}),
+		online:  make(map[consensus.NodeID]bool),
 	}, nil
 }
 
@@ -207,7 +209,13 @@ func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.links[linkKey{from, to}] = link
+	k := linkKey{from, to}
+	n.links[k] = link
+	if link.Blocked {
+		n.blocked[k] = true
+	} else {
+		delete(n.blocked, k)
+	}
 	return nil
 }
 
@@ -215,27 +223,24 @@ func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 func (n *Network) ClearLink(from, to consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	delete(n.links, linkKey{from, to}) // delete the value from the map.
+	k := linkKey{from, to}
+	delete(n.links, k)
+	delete(n.blocked, k)
 }
 
-// Block cuts one direction, keeping the link's other settings.
+// Block cuts one direction. Latency and drop settings stay live in
+// links and defaults, Block only records the cut.
 func (n *Network) Block(from, to consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	k := linkKey{from, to}
-	link := n.effective(k)
-	link.Blocked = true
-	n.links[k] = link
+	n.blocked[linkKey{from, to}] = true
 }
 
 // Unblock restores one direction.
 func (n *Network) Unblock(from, to consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	k := linkKey{from, to}
-	link := n.effective(k)
-	link.Blocked = false
-	n.links[k] = link
+	delete(n.blocked, linkKey{from, to})
 }
 
 // Partition cuts traffic between two groups in both directions (a symmetric
@@ -271,14 +276,16 @@ func (n *Network) PartitionOneWay(a, b []consensus.NodeID) {
 
 // see if the link hade made otherwise made it with defult settings.
 func (n *Network) effective(k linkKey) Link {
-	if link, ok := n.links[k]; ok {
-		return link
-	}
-	return Link{
+	link := Link{
 		DropRate:   n.defult.DropRate,
 		MinLatency: n.defult.MinLatency,
 		MaxLatency: n.defult.MaxLatency,
 	}
+	if stored, ok := n.links[k]; ok {
+		link = stored
+	}
+	link.Blocked = n.blocked[k]
+	return link
 }
 
 // Send queues one envelope. Dropped packets are not errors: a real socket

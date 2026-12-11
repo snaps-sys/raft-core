@@ -376,3 +376,40 @@ func TestSendStampsRecipient(t *testing.T) {
 		t.Fatalf("delivered = %+v, want envelope stamped for node 2", got)
 	}
 }
+
+func TestBlockKeepsLiveDefaults(t *testing.T) {
+	n, _ := New(testConfig(14, 1, 1, 0))
+	n.Connect(1, 2)
+
+	n.Block(1, 2)
+	if err := n.SetDropRate(1); err != nil {
+		t.Fatal(err)
+	}
+	_ = n.Send(2, vote(1, 2, 1))
+	if s := n.Stats(); s.DroppedByPartition != 1 {
+		t.Fatalf("blocked send stats: %+v, want partition drop", s)
+	}
+
+	n.Unblock(1, 2)
+	_ = n.Send(2, vote(1, 2, 1))
+	if got := len(n.Advance(1)); got != 0 {
+		t.Fatalf("delivered %d after heal, want 0 under live drop rate 1", got)
+	}
+	if s := n.Stats(); s.DroppedByRate != 1 {
+		t.Fatalf("healed send stats: %+v, want rate drop", s)
+	}
+}
+
+func TestBlockKeepsExplicitLink(t *testing.T) {
+	n, _ := New(testConfig(15, 9, 9, 0))
+	n.Connect(1, 2)
+	if err := n.SetLink(1, 2, Link{MinLatency: 1, MaxLatency: 1}); err != nil {
+		t.Fatal(err)
+	}
+	n.Block(1, 2)
+	n.Unblock(1, 2)
+	_ = n.Send(2, vote(1, 2, 1))
+	if got := len(n.Advance(1)); got != 1 {
+		t.Fatalf("delivered %d at tick 1, want 1 under explicit link latency", got)
+	}
+}
