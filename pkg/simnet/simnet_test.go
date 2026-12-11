@@ -1,6 +1,7 @@
 package simnet
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"testing"
@@ -22,11 +23,11 @@ func vote(from, to consensus.NodeID, term consensus.Term) *consensus.Envelope {
 }
 
 func TestConfigValidate(t *testing.T) {
-	if err := testConfig(1, 2, 1, 0).Validate(); err != ErrInvalidLatency {
+	if err := testConfig(1, 2, 1, 0).Validate(); !errors.Is(err, ErrInvalidLatency) {
 		t.Fatalf("max < min: got %v", err)
 	}
 	for _, rate := range []float64{-0.1, 1.1} {
-		if err := testConfig(1, 0, 0, rate).Validate(); err != ErrInvalidDropRate {
+		if err := testConfig(1, 0, 0, rate).Validate(); !errors.Is(err, ErrInvalidDropRate) {
 			t.Fatalf("rate %v: got %v", rate, err)
 		}
 	}
@@ -222,11 +223,11 @@ func TestDeterministicSchedule(t *testing.T) {
 func TestBroadcastSortsRecipientsAndKeepsCallerSlice(t *testing.T) {
 	n, _ := New(testConfig(8, 1, 1, 0))
 	n.Connect(1, 2, 3, 4)
-	to := []consensus.NodeID{4, 2, 3}
+	to := []consensus.NodeID{4, 2, 3, 2}
 	if err := n.Broadcast(to, vote(1, 0, 1)); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(to) != "[4 2 3]" {
+	if fmt.Sprint(to) != "[4 2 3 2]" {
 		t.Fatalf("Broadcast mutated caller slice: %v", to)
 	}
 	got := n.Advance(1)
@@ -305,13 +306,13 @@ func TestVerify(t *testing.T) {
 func TestSendRejectsBadEnvelopes(t *testing.T) {
 	n, _ := New(testConfig(11, 0, 0, 0))
 	n.Connect(1, 2)
-	if err := n.Send(2, nil); err != ErrNilEnvelope {
+	if err := n.Send(2, nil); !errors.Is(err, ErrNilEnvelope) {
 		t.Fatalf("nil: %v", err)
 	}
-	if err := n.Send(2, &consensus.Envelope{From: 1, To: 2}); err != ErrUnknownMessage {
+	if err := n.Send(2, &consensus.Envelope{From: 1, To: 2}); !errors.Is(err, ErrUnknownMessage) {
 		t.Fatalf("no message: %v", err)
 	}
-	if err := n.Send(3, vote(1, 3, 1)); err != ErrUnknownPeer {
+	if err := n.Send(3, vote(1, 3, 1)); !errors.Is(err, ErrUnknownPeer) {
 		t.Fatalf("unconnected peer: %v", err)
 	}
 }

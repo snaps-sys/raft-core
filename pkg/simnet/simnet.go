@@ -1,17 +1,17 @@
-// Package simnet is a determenistic, in-memory transport for consensus tests.
+// Package simnet is a deterministic, in-memory transport for consensus tests.
 //
-// It replaces real sockets with a queue of envelopes, Whit Logical time.
-// (consensus.Tick): every envelope gets a delivery tick sampled from a seeded
-// PRNG, so a failed test can be replayed byte-for-byte with the same seed.
+// It replaces real sockets with an envelope queue on logical ticks
+// (consensus.Tick). Each envelope gets a delivery tick sampled from a
+// seeded PRNG, so the same seed and call sequence replay the same schedule.
 
 package simnet
 
 import (
+	"cmp"
 	"errors"
 	"math"
 	"math/rand"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/snaps-sys/raft-core/pkg/consensus"
@@ -24,7 +24,7 @@ var (
 	ErrInvalidLatency = errors.New("max latency must be >= min latency")
 	// ErrNilEnvelope means Send or Broadcast got no envelope.
 	ErrNilEnvelope = errors.New("nil envelope")
-	// ErrUnknownMessage means the envelope carried no consensus message,which in consensus/messages.go.
+	// ErrUnknownMessage means the envelope carried no consensus message.
 	ErrUnknownMessage = errors.New("unknown message type")
 	// ErrUnknownPeer means the peer was not connected in the network.
 	ErrUnknownPeer = errors.New("peer is not connected")
@@ -38,7 +38,7 @@ type Config struct {
 	DropRate   float64
 }
 
-// Validate: validates if global link settings aren't wrong .
+// Validate reports whether the default link settings are valid.
 func (c Config) Validate() error {
 	if err := validRate(c.DropRate); err != nil {
 		return err
@@ -59,7 +59,7 @@ type Link struct {
 	MaxLatency uint64
 }
 
-// Link validator .
+// Validate reports whether the link settings are valid.
 func (l Link) Validate() error {
 	if err := validRate(l.DropRate); err != nil {
 		return err
@@ -70,7 +70,7 @@ func (l Link) Validate() error {
 	return nil
 }
 
-// the rating should be from 0 to 1
+// validRate reports whether rate is inside [0, 1].
 func validRate(rate float64) error {
 	if math.IsNaN(rate) || rate < 0 || rate > 1 {
 		return ErrInvalidDropRate
@@ -111,19 +111,19 @@ type packet struct {
 // Network is the virtual network. It implements consensus.Transport, so a
 // node cannot tell it apart from a real socket.
 //
-// The harness drives it from one Thread, but a future consensus core may
-// call Transport from timer goroutines. The mutex keeps those shared fields
-// race-free in that case. Determinism still requires that sends happen in a
+// The harness drives it from one goroutine. The mutex also keeps shared
+// fields race-free if a future core calls Transport from timer goroutines.
+// Determinism requires sends in a single order, concurrent sends serialize
+// on the mutex in lock-acquisition order.
 type Network struct {
 	mu sync.Mutex
 
-	rng    *rand.Rand
-	defult Config
+	rng      *rand.Rand
+	defaults Config
 
 	links   map[linkKey]Link
 	blocked map[linkKey]bool
-	nodes   map[consensus.NodeID]struct{} // just for save memory struct 0 byte > bool 1 byte
-	order   []consensus.NodeID
+	nodes   map[consensus.NodeID]struct{}
 	online  map[consensus.NodeID]bool
 
 	now     consensus.Tick
@@ -132,7 +132,7 @@ type Network struct {
 	stats   Stats
 }
 
-var _ consensus.Transport = (*Network)(nil) // just comile time assertion .
+var _ consensus.Transport = (*Network)(nil)
 
 // New builds a network from cfg. Randomness is a var in the network, so two
 // instances with the same seed produce the same delivery schedule.
@@ -141,12 +141,12 @@ func New(cfg Config) (*Network, error) {
 		return nil, err
 	}
 	return &Network{
-		rng:     rand.New(rand.NewSource(cfg.Seed)),
-		defult:  cfg,
-		links:   make(map[linkKey]Link),
-		blocked: make(map[linkKey]bool),
-		nodes:   make(map[consensus.NodeID]struct{}),
-		online:  make(map[consensus.NodeID]bool),
+		rng:      rand.New(rand.NewSource(cfg.Seed)),
+		defaults: cfg,
+		links:    make(map[linkKey]Link),
+		blocked:  make(map[linkKey]bool),
+		nodes:    make(map[consensus.NodeID]struct{}),
+		online:   make(map[consensus.NodeID]bool),
 	}, nil
 }
 
@@ -160,12 +160,8 @@ func (n *Network) Connect(ids ...consensus.NodeID) {
 		}
 		n.nodes[id] = struct{}{}
 		n.online[id] = true
-		n.order = append(n.order, id)
 	}
-	slices.Sort(n.order)
 }
-
-// setters .
 
 // SetOnline models a crash (false) and a restart (true). Packets sent to an
 // offline peer are dropped, as they would be on a dead socket.
@@ -179,14 +175,14 @@ func (n *Network) SetOnline(id consensus.NodeID, online bool) error {
 	return nil
 }
 
-// SetDropRate changes the defult drop rate.
+// SetDropRate changes the default drop rate.
 func (n *Network) SetDropRate(rate float64) error {
 	if err := validRate(rate); err != nil {
 		return err
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.defult.DropRate = rate
+	n.defaults.DropRate = rate
 	return nil
 }
 
@@ -197,12 +193,12 @@ func (n *Network) SetLatency(min, max uint64) error {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.defult.MinLatency, n.defult.MaxLatency = min, max
+	n.defaults.MinLatency, n.defaults.MaxLatency = min, max
 	return nil
 }
 
-// SetLink set one direction link between two node, if there is directed connection
-// bettwen them get overrided
+// SetLink overrides one direction link. An existing directed link is
+// replaced, including its partition state.
 func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 	if err := link.Validate(); err != nil {
 		return err
@@ -219,7 +215,7 @@ func (n *Network) SetLink(from, to consensus.NodeID, link Link) error {
 	return nil
 }
 
-// ClearLink removes a direction link between two nodes
+// ClearLink removes a direction link and its partition state.
 func (n *Network) ClearLink(from, to consensus.NodeID) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -265,7 +261,7 @@ func (n *Network) Heal(a, b []consensus.NodeID) {
 }
 
 // PartitionOneWay cuts traffic only from a to b (an asymmetric partition).
-// Traffic from b to a is still available .
+// Traffic from b to a is still available.
 func (n *Network) PartitionOneWay(a, b []consensus.NodeID) {
 	for _, from := range a {
 		for _, to := range b {
@@ -274,12 +270,13 @@ func (n *Network) PartitionOneWay(a, b []consensus.NodeID) {
 	}
 }
 
-// see if the link hade made otherwise made it with defult settings.
+// effective merges a stored link override over current defaults, then
+// applies partition state.
 func (n *Network) effective(k linkKey) Link {
 	link := Link{
-		DropRate:   n.defult.DropRate,
-		MinLatency: n.defult.MinLatency,
-		MaxLatency: n.defult.MaxLatency,
+		DropRate:   n.defaults.DropRate,
+		MinLatency: n.defaults.MinLatency,
+		MaxLatency: n.defaults.MaxLatency,
 	}
 	if stored, ok := n.links[k]; ok {
 		link = stored
@@ -299,14 +296,16 @@ func (n *Network) Send(to consensus.NodeID, env *consensus.Envelope) error {
 	return n.sendLocked(to, env)
 }
 
-// Broadcast sends to every listed peer.
-// caller's slice order, and the caller's don't mutate.
+// Broadcast sends to every listed peer in sorted order. The caller's
+// slice is not mutated and duplicate recipients receive one copy. If a
+// recipient is unknown, peers queued before it stay queued.
 func (n *Network) Broadcast(to []consensus.NodeID, env *consensus.Envelope) error {
 	if env == nil {
 		return ErrNilEnvelope
 	}
 	ids := slices.Clone(to)
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for _, id := range ids {
@@ -373,8 +372,8 @@ func (n *Network) sendLocked(to consensus.NodeID, env *consensus.Envelope) error
 }
 
 // Advance releases every packet due at or before now. Deliveries are sorted
-// by (deliverAt, send sequence), which makes replay exact. Advance will called
-// by the harness once per tick .
+// by (deliverAt, send sequence), which makes replay exact. The harness
+// calls Advance once per tick.
 func (n *Network) Advance(now consensus.Tick) []Delivery {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -393,11 +392,11 @@ func (n *Network) Advance(now consensus.Tick) []Delivery {
 		}
 	}
 	n.packets = pending
-	sort.Slice(due, func(i, j int) bool {
-		if due[i].deliverAt != due[j].deliverAt {
-			return due[i].deliverAt < due[j].deliverAt
+	slices.SortFunc(due, func(a, b packet) int {
+		if a.deliverAt != b.deliverAt {
+			return cmp.Compare(a.deliverAt, b.deliverAt)
 		}
-		return due[i].seq < due[j].seq
+		return cmp.Compare(a.seq, b.seq)
 	})
 
 	out := make([]Delivery, len(due))
@@ -428,7 +427,7 @@ func (n *Network) Stats() Stats {
 	return out
 }
 
-// Pending returns the len of envelopes still don't received .
+// Pending returns the count of envelopes still in flight.
 func (n *Network) Pending() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
