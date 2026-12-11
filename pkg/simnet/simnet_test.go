@@ -2,6 +2,7 @@ package simnet
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/snaps-sys/raft-core/pkg/consensus"
@@ -344,5 +345,34 @@ func TestEnvelopeCopiesScalarMessages(t *testing.T) {
 	reply := got[1].Envelope.Msg.(*consensus.VoteReply)
 	if reply.Term != 4 || reply.Granted {
 		t.Fatalf("in-flight VoteReply aliased sender: %+v", reply)
+	}
+}
+
+func TestLatencyFullRangeNoPanic(t *testing.T) {
+	n, err := New(testConfig(1, 0, math.MaxUint64, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Connect(1, 2)
+	if err := n.Send(2, vote(1, 2, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := n.Pending(); got != 1 {
+		t.Fatalf("pending = %d, want 1", got)
+	}
+	if got := len(n.Advance(consensus.Tick(math.MaxUint64))); got != 1 {
+		t.Fatalf("delivered at max tick = %d, want 1", got)
+	}
+}
+
+func TestSendStampsRecipient(t *testing.T) {
+	n, _ := New(testConfig(13, 1, 1, 0))
+	n.Connect(1, 2, 3)
+	if err := n.Send(2, vote(1, 3, 1)); err != nil {
+		t.Fatal(err)
+	}
+	got := n.Advance(1)
+	if len(got) != 1 || got[0].Envelope.To != 2 {
+		t.Fatalf("delivered = %+v, want envelope stamped for node 2", got)
 	}
 }

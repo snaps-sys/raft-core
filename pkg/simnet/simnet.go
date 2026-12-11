@@ -340,17 +340,26 @@ func (n *Network) sendLocked(to consensus.NodeID, env *consensus.Envelope) error
 		return nil
 	}
 
-	span := link.MaxLatency - link.MinLatency + 1
-	delay := consensus.Tick(link.MinLatency + n.rng.Uint64()%span) // so the duration will be from minLatency to maxLatency
+	span := link.MaxLatency - link.MinLatency
+	var offset uint64
+	if span == math.MaxUint64 {
+		// min 0 and max MaxUint64 span the whole uint64 range.
+		offset = n.rng.Uint64()
+	} else {
+		offset = n.rng.Uint64() % (span + 1)
+	}
+	delay := consensus.Tick(link.MinLatency + offset)
 	deliverAt := n.now + delay
-	if delay > consensus.Tick(math.MaxUint64)-n.now { // just save from overflow
+	if deliverAt < n.now {
 		deliverAt = consensus.Tick(math.MaxUint64)
 	}
 
+	cloned := cloneEnvelope(env)
+	cloned.To = to
 	n.seq++
 	n.packets = append(n.packets, packet{
 		seq:       n.seq,
-		env:       cloneEnvelope(env),
+		env:       cloned,
 		deliverAt: deliverAt,
 	})
 	return nil
