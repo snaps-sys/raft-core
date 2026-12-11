@@ -314,3 +314,35 @@ func TestSendRejectsBadEnvelopes(t *testing.T) {
 		t.Fatalf("unconnected peer: %v", err)
 	}
 }
+
+func TestEnvelopeCopiesScalarMessages(t *testing.T) {
+	n, _ := New(testConfig(12, 1, 1, 0))
+	n.Connect(1, 2)
+
+	rv := &consensus.RequestVote{Term: 1, LastIndex: 5, LastTerm: 2, From: 1}
+	if err := n.Send(2, &consensus.Envelope{From: 1, To: 2, Version: consensus.WireVersion, Msg: rv}); err != nil {
+		t.Fatal(err)
+	}
+	vr := &consensus.VoteReply{From: 1, Term: 4, Granted: false}
+	if err := n.Send(2, &consensus.Envelope{From: 1, To: 2, Version: consensus.WireVersion, Msg: vr}); err != nil {
+		t.Fatal(err)
+	}
+
+	rv.Term = 99
+	rv.LastIndex = 99
+	vr.Term = 99
+	vr.Granted = true
+
+	got := n.Advance(1)
+	if len(got) != 2 {
+		t.Fatalf("delivered %d, want 2", len(got))
+	}
+	request := got[0].Envelope.Msg.(*consensus.RequestVote)
+	if request.Term != 1 || request.LastIndex != 5 {
+		t.Fatalf("in-flight RequestVote aliased sender: %+v", request)
+	}
+	reply := got[1].Envelope.Msg.(*consensus.VoteReply)
+	if reply.Term != 4 || reply.Granted {
+		t.Fatalf("in-flight VoteReply aliased sender: %+v", reply)
+	}
+}

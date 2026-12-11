@@ -430,11 +430,20 @@ func isKnownMessage(msg consensus.Message) bool {
 	}
 }
 
-// cloneEnvelope clone the envelope and of every mutable field in its message.
-// so the sender if edit massage or somthing don't mutate thr inflight message.
+// cloneEnvelope copies the envelope and its message, so sender edits after
+// Send cannot mutate the in-flight copy.
 func cloneEnvelope(env *consensus.Envelope) *consensus.Envelope {
 	cp := *env
 	switch m := env.Msg.(type) {
+	case *consensus.RequestVote:
+		inner := *m
+		cp.Msg = &inner
+	case *consensus.VoteReply:
+		inner := *m
+		cp.Msg = &inner
+	case *consensus.AppendReply:
+		inner := *m
+		cp.Msg = &inner
 	case *consensus.AppendEntries:
 		inner := *m
 		inner.Entries = make([]consensus.StoredEntry, len(m.Entries))
